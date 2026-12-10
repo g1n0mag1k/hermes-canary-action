@@ -1,0 +1,95 @@
+{
+  "title": "Hermes PHI canary: Datadog redaction proof",
+  "description": "Results of the Hermes live Datadog test. Each run sends 16 synthetic HIPAA Safe Harbor canaries to your logs and checks what Datadog stored.",
+  "layout_type": "ordered",
+  "widgets": [
+    {
+      "definition": {
+        "type": "note",
+        "content": "**How to read this.** Every run sends 16 synthetic canaries (one per HIPAA Safe Harbor identifier) through your normal log pipeline. *Redacted* means Datadog stored the log with no canary value left. *Leaked* means a canary value was still visible. *Missing* means the log never showed up in search, usually an index exclusion filter. Signed receipts for each run are kept in your CI artifacts.",
+        "background_color": "white",
+        "font_size": "14",
+        "text_align": "left",
+        "show_tick": false,
+        "has_padding": true
+      }
+    },
+    {
+      "definition": {
+        "title": "Leaked in the last run",
+        "type": "query_value",
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "queries": [
+              { "data_source": "metrics", "name": "q1", "query": "max:hermes.canary.leaked{hermes:canary}", "aggregator": "last" }
+            ],
+            "formulas": [ { "formula": "q1" } ],
+            "conditional_formats": [
+              { "comparator": ">", "value": 0, "palette": "white_on_red" },
+              { "comparator": "<=", "value": 0, "palette": "white_on_green" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "title": "Redacted in the last run (of 16)",
+        "type": "query_value",
+        "precision": 0,
+        "requests": [
+          {
+            "response_format": "scalar",
+            "queries": [
+              { "data_source": "metrics", "name": "q1", "query": "max:hermes.canary.redacted{hermes:canary}", "aggregator": "last" }
+            ],
+            "formulas": [ { "formula": "q1" } ]
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "title": "Canary results over time",
+        "type": "timeseries",
+        "show_legend": true,
+        "requests": [
+          {
+            "response_format": "timeseries",
+            "queries": [
+              { "data_source": "metrics", "name": "leaked", "query": "max:hermes.canary.leaked{hermes:canary}" },
+              { "data_source": "metrics", "name": "redacted", "query": "max:hermes.canary.redacted{hermes:canary}" },
+              { "data_source": "metrics", "name": "missing", "query": "max:hermes.canary.missing{hermes:canary}" }
+            ],
+            "formulas": [
+              { "formula": "leaked", "alias": "Leaked" },
+              { "formula": "redacted", "alias": "Redacted" },
+              { "formula": "missing", "alias": "Missing" }
+            ],
+            "display_type": "bars"
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "title": "Canary logs as Datadog stored them",
+        "type": "list_stream",
+        "requests": [
+          {
+            "response_format": "event_list",
+            "query": { "data_source": "logs_stream", "query_string": "source:hermes-canary", "indexes": [] },
+            "columns": [
+              { "field": "status_line", "width": "auto" },
+              { "field": "timestamp", "width": "auto" },
+              { "field": "@hermes.category", "width": "auto" },
+              { "field": "content", "width": "compact" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

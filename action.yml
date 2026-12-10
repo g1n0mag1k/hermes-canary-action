@@ -54,6 +54,43 @@ inputs:
     description: Post a pass/fail summary comment to the pull request. Requires pull-requests:write permission.
     required: false
     default: 'true'
+  datadog-api-key:
+    description: >-
+      Optional. Datadog API key (store as DD_API_KEY secret). When set, a second step sends the 16
+      synthetic canaries to your own Datadog logs and checks whether Datadog stored them redacted.
+      Leave empty to skip the live test.
+    required: false
+    default: ''
+  datadog-app-key:
+    description: Datadog application key with the logs_read_data permission (DD_APP_KEY secret). Required when datadog-api-key is set.
+    required: false
+    default: ''
+  datadog-site:
+    description: Datadog site, e.g. datadoghq.com, us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com, ddog-gov.com.
+    required: false
+    default: datadoghq.com
+  datadog-signing-key:
+    description: >-
+      Ed25519 private seed, 64 hex chars (HERMES_ED25519_PRIVATE_KEY secret), used to sign the live
+      test receipt. Generate with `python datadog_live_test.py --generate-key`. Required when datadog-api-key is set.
+    required: false
+    default: ''
+  datadog-service:
+    description: Service name attached to the canary logs.
+    required: false
+    default: hermes-canary
+  datadog-wait-seconds:
+    description: How long to wait for the canary logs to appear in Datadog Logs Search.
+    required: false
+    default: '120'
+  datadog-report:
+    description: Send the result back to Datadog as an event and hermes.canary.* metrics (feeds the bundled dashboard and monitor).
+    required: false
+    default: 'true'
+  datadog-fail-on-leak:
+    description: Exit non-zero when any canary reaches Datadog unredacted.
+    required: false
+    default: 'false'
 
 outputs:
   status:
@@ -74,6 +111,12 @@ outputs:
   license-status:
     description: Keygen license validation result (valid, invalid, or free-tier).
     value: ${{ steps.hermes-canary.outputs.license-status }}
+  datadog-status:
+    description: Live Datadog test outcome (PASSED, FAILED, INCONCLUSIVE or ERROR). Empty when the live test is skipped.
+    value: ${{ steps.hermes-datadog.outputs.datadog-status }}
+  datadog-receipt-path:
+    description: Path to the Ed25519-signed live Datadog receipt.
+    value: ${{ steps.hermes-datadog.outputs.datadog-receipt-path }}
 
 runs:
   using: composite
@@ -149,6 +192,40 @@ runs:
       run: |
         set -euo pipefail
         python "${{ github.action_path }}/entrypoint.py"
+
+    - name: Run live Datadog scrubber test
+      id: hermes-datadog
+      if: ${{ inputs.datadog-api-key != '' }}
+      shell: bash
+      env:
+        DD_API_KEY: ${{ inputs.datadog-api-key }}
+        DD_APP_KEY: ${{ inputs.datadog-app-key }}
+        DD_SITE: ${{ inputs.datadog-site }}
+        DD_SERVICE: ${{ inputs.datadog-service }}
+        HERMES_ED25519_PRIVATE_KEY: ${{ inputs.datadog-signing-key }}
+        HERMES_DD_WAIT_SECONDS: ${{ inputs.datadog-wait-seconds }}
+        HERMES_DD_REPORT: ${{ inputs.datadog-report }}
+        FAIL_ON_LEAK: ${{ inputs.datadog-fail-on-leak }}
+        RULESET: ${{ inputs.ruleset }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_SHA: ${{ github.sha }}
+        GITHUB_RUN_ID: ${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$DD_APP_KEY" ]]; then
+          echo "::error::datadog-app-key is required when datadog-api-key is set."
+          exit 1
+        fi
+        if ! [[ "$HERMES_ED25519_PRIVATE_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+          echo "::error::datadog-signing-key must be 64 hex characters. Generate with: python datadog_live_test.py --generate-key"
+          exit 1
+        fi
+        if ! [[ "$HERMES_DD_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
+          echo "::error::datadog-wait-seconds must be a whole number of seconds."
+          exit 1
+        fi
+        python "${{ github.action_path }}/datadog_live_test.py"
 
     - name: Scrub canary residue from runner workspace
       if: always()

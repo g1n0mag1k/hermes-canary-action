@@ -154,6 +154,59 @@ An invalid or expired key causes the action to **exit non-zero** with a clear er
 | `comment-url` | URL of the pull request comment posted by Hermes, if any. |
 | `license-status` | Keygen license validation result: `valid`, `invalid`, `error`, or `free-tier`. |
 
+## Live Datadog test (preview)
+
+The steps above prove that **Hermes's own** scrubbers catch every canary. The live Datadog test answers a different question: does **your** Datadog account redact PHI before it is stored?
+
+When you set `datadog-api-key`, the action runs a second step that:
+
+1. Sends the 16 synthetic canaries to your Datadog log intake, one log per Safe Harbor category, tagged `hermes_run:<run id>`.
+2. Polls Datadog Logs Search until the logs are indexed (default wait 120 seconds).
+3. Marks each canary **redacted** (stored with no canary value left), **leaked** (a canary value is still visible in the message, attributes or tags) or **not found** (never appeared in search).
+4. Writes an **Ed25519-signed** receipt, `hermes-datadog-receipt-<run id>.json`, to `output-dir`. Leaked values are stored only as SHA-256 hashes.
+5. Optionally sends the result back to Datadog as an event and as `hermes.canary.leaked`, `hermes.canary.redacted` and `hermes.canary.missing` gauges.
+
+```yaml
+      - name: Hermes PHI canary with live Datadog test
+        uses: g1n0mag1k/hermes-canary-action@feature/datadog-live-test
+        with:
+          signing-key: ${{ secrets.HERMES_SIGNING_KEY }}
+          datadog-api-key: ${{ secrets.DD_API_KEY }}
+          datadog-app-key: ${{ secrets.DD_APP_KEY }}
+          datadog-site: datadoghq.com
+          datadog-signing-key: ${{ secrets.HERMES_ED25519_PRIVATE_KEY }}
+          datadog-fail-on-leak: 'true'
+```
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `datadog-api-key` | `''` | Datadog API key. Leave empty to skip the live test. |
+| `datadog-app-key` | `''` | Application key with `logs_read_data`. Required with the API key. |
+| `datadog-site` | `datadoghq.com` | `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com` or `ddog-gov.com`. |
+| `datadog-signing-key` | `''` | Ed25519 private seed, 64 hex chars. Generate with `python datadog_live_test.py --generate-key`. |
+| `datadog-service` | `hermes-canary` | Service name on the canary logs. |
+| `datadog-wait-seconds` | `120` | How long to wait for indexing. |
+| `datadog-report` | `true` | Send the event and metrics back to Datadog. |
+| `datadog-fail-on-leak` | `false` | Exit non-zero when any canary leaks. |
+
+Outputs: `datadog-status` (`PASSED`, `FAILED`, `INCONCLUSIVE` or `ERROR`) and `datadog-receipt-path`.
+
+**Dashboard and alert.** Import `datadog/dashboard.json` (Dashboards → New → Import JSON) and create `datadog/monitor.json` through the Monitors API or UI. The monitor fires when `hermes.canary.leaked` is above zero.
+
+**Verify a live receipt.** Pin the public key you gave your auditor:
+
+```bash
+python scripts/verify_live_receipt.py hermes-evidence/hermes-datadog-receipt-*.json --public-key <hex>
+```
+
+**Claims and limits.**
+
+- The canaries are synthetic. No real PHI is generated or sent, but the test does send synthetic PHI-shaped strings to your Datadog org on purpose. Use a non-production org or a dedicated service if your policy requires it.
+- A pass proves that these 16 canary patterns were redacted for logs sent through the HTTP intake with `source:hermes-canary`. It doesn't prove that every log pipeline, index or product (APM, RUM) in your org redacts PHI.
+- **Not found** usually means an index exclusion filter, a missing `logs_read_data` permission or slow indexing. It is reported as `INCONCLUSIVE`, never as a pass.
+- Datadog's Sensitive Data Scanner is configured by you. Hermes tests it; it doesn't configure it.
+- If the main canary step fails with `fail-on-leak: 'true'`, the live Datadog step is skipped for that run.
+
 ## Receipt schema
 
 Every run writes a signed JSON receipt to `output-dir` (default `./hermes-evidence`). The `signature` and `hmac_sha256` fields contain the HMAC-SHA256 over the canonical receipt body (both fields set to `""` before hashing). The `signed` field is `true` once the signature is written.
@@ -246,6 +299,10 @@ export RULESET=hipaa-safe-harbor-16
 export OUTPUT_DIR=./hermes-evidence
 export FAIL_ON_LEAK=false
 python3 entrypoint.py
+
+# tests (Datadog is mocked; nothing is sent)
+python3 -m pip install pytest
+python3 -m pytest -q tests
 ```
 
 ## License
